@@ -54,6 +54,11 @@ MUSL_CC="${MUSL_CC:-}"
 HOST_ARCH="$(uname -m)"
 [[ "$HOST_ARCH" == "amd64" ]] && HOST_ARCH="x86_64"
 
+# lwext4_rust bindgen needs musl headers; point clang at the musl sysroot
+if [[ -z "${BINDGEN_EXTRA_CLANG_ARGS:-}" && -d /usr/include/x86_64-linux-musl ]]; then
+    export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=/usr/include/x86_64-linux-musl -I/usr/include/x86_64-linux-musl"
+fi
+
 # Colors
 C_RED='\033[0;31m'; C_GREEN='\033[0;32m'; C_YELLOW='\033[1;33m'
 C_BLUE='\033[0;34m'; C_CYAN='\033[0;36m'; C_BOLD='\033[1m'; C_RESET='\033[0m'
@@ -274,7 +279,17 @@ compile_one_test() {
         read -r -a extra_ldflags <<< "$ldflags"
     fi
 
-    "$cc" -static -Wall -Wextra -O2 -o "$output_path" "$src_path" "${extra_ldflags[@]}" \
+    # musl lacks linux kernel headers (linux/, asm/, asm-generic/).
+    # Use -idirafter so they are searched last, after musl's own headers.
+    local -a kern_hdr_flags=()
+    if [[ "$cc" == *musl* ]]; then
+        [[ -d /usr/include/linux ]] && kern_hdr_flags+=(-idirafter /usr/include)
+        local gnu_inc="/usr/include/${arch}-linux-gnu"
+        [[ -d "$gnu_inc/asm" ]] && kern_hdr_flags+=(-idirafter "$gnu_inc")
+    fi
+
+    "$cc" -static -Wall -Wextra -O2 "${kern_hdr_flags[@]}" \
+        -o "$output_path" "$src_path" "${extra_ldflags[@]}" \
         >"$compile_log" 2>&1
 }
 
@@ -795,7 +810,7 @@ compare_starry_with_linux_reference() {
             ok "$name matches Linux reference ($linux_status)"
         else
             err "$name differs from Linux reference (linux=$linux_status, starry=$starry_status)"
-            ((STARRY_COMPAT_MISMATCH++))
+            STARRY_COMPAT_MISMATCH=$((STARRY_COMPAT_MISMATCH + 1))
         fi
     done
 }
